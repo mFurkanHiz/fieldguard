@@ -46,9 +46,12 @@ like them, not appsettings.json.
 
 ## Install
 
+> **Not on NuGet yet.** Until the first package release, reference the projects from source:
+
 ```
-dotnet add package FieldGuard
-dotnet add package FieldGuard.EntityFrameworkCore   # only if you use EF Core
+git clone https://github.com/mFurkanHiz/fieldguard
+dotnet add YourApp reference fieldguard/src/FieldGuard/FieldGuard.csproj
+dotnet add YourApp reference fieldguard/src/FieldGuard.EntityFrameworkCore/FieldGuard.EntityFrameworkCore.csproj   # only if you use EF Core
 ```
 
 The core package has no dependencies at all. EF Core is a separate package so that people who
