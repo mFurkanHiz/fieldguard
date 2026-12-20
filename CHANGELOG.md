@@ -9,14 +9,18 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - A `net10.0` target for both packages. On `net10.0`, `FieldGuard.EntityFrameworkCore` depends
-  on EF Core 10; on `net8.0` it still depends on EF Core 8.0.8 or later.
+  on EF Core 10.0.0 or later; on `net8.0` it still depends on EF Core 8.0.8 or later. A
+  `net10.0` app that references EF Core 8 or 9 directly needs EF Core 10 to use 1.1.0, or can
+  stay on 1.0.0.
 - A package icon.
 
 ### Changed
 
 - On `net8.0`, `FieldGuard.EntityFrameworkCore` now references
   `Microsoft.Extensions.Caching.Memory` 8.0.1 directly, so it no longer brings in 8.0.0, which is
-  affected by CVE-2024-43483.
+  affected by CVE-2024-43483. Through it, `Microsoft.Extensions.DependencyInjection.Abstractions`,
+  `Microsoft.Extensions.Logging.Abstractions` and `Microsoft.Extensions.Options` are now 8.0.2 or
+  later. An app that pins any of these packages to a lower version must raise it.
 
 ### Tests
 

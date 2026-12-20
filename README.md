@@ -246,7 +246,8 @@ version (1) | key id length (1) | key id (n) | nonce (12) | tag (16) | ciphertex
 - A platform where `System.Security.Cryptography.AesGcm` is supported. It is not available in
   browser WebAssembly.
 - `FieldGuard.EntityFrameworkCore` depends on `Microsoft.EntityFrameworkCore` 8.0.8 or later on
-  `net8.0`, and on EF Core 10 on `net10.0`. It is tested with EF Core 8 and EF Core 10 on SQLite.
+  `net8.0`, and on 10.0.0 or later on `net10.0`. It is tested with EF Core 8 and EF Core 10 on
+  SQLite.
   It uses a standard value converter, so it is not tied to a specific database provider.
 
 ## Tests
