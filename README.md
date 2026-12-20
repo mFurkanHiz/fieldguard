@@ -150,8 +150,13 @@ To rotate:
    re-writes them (see below).
 4. Remove the old key only when no value uses it any more.
 
-No downtime and no schema change is needed. If a key is removed too early, reading a value
-written with it throws `UnknownKeyException`, and its `KeyId` property names the missing key.
+No schema change is needed. If several instances of the application run at the same time (for
+example during a rolling deployment), split step 1 into two deployments: first add the new key
+as a retired key everywhere, then make it active. Otherwise an instance that still has the old
+ring cannot read values written by an instance that already has the new one.
+
+If a key is removed too early, reading a value written with it throws `UnknownKeyException`,
+and its `KeyId` property names the missing key.
 
 **Re-encrypting existing rows with EF Core.** EF Core only writes properties that changed, so
 loading and saving an entity does not re-encrypt it. Mark the property as modified to force it:
@@ -160,6 +165,7 @@ loading and saving an entity does not re-encrypt it. Mark the property as modifi
 foreach (var customer in db.Customers)
 {
     db.Entry(customer).Property(c => c.NationalId).IsModified = true;
+    db.Entry(customer).Property(c => c.Notes).IsModified = true;   // every encrypted property
 }
 db.SaveChanges();
 ```
@@ -169,7 +175,7 @@ For a large table, do this in batches. Without EF Core, the same step is
 
 ## Errors
 
-All exceptions thrown on purpose derive from `FieldGuardException`.
+Errors found while decrypting derive from `FieldGuardException`:
 
 | Exception | When |
 |---|---|
