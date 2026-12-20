@@ -1,6 +1,7 @@
 using FieldGuard.EntityFrameworkCore;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 
 namespace FieldGuard.Tests;
 
@@ -14,21 +15,34 @@ public class Customer
 
 public class CustomerContext : DbContext
 {
-    private readonly IFieldCipher _cipher;
-
     public CustomerContext(DbContextOptions<CustomerContext> options, IFieldCipher cipher) : base(options)
     {
-        _cipher = cipher;
+        Cipher = cipher;
     }
+
+    public IFieldCipher Cipher { get; }
 
     public DbSet<Customer> Customers => Set<Customer>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
-        modelBuilder.Entity<Customer>().Property(c => c.NationalId).IsEncrypted(_cipher);
-        modelBuilder.Entity<Customer>().Property(c => c.Notes).IsEncrypted(_cipher);
+        modelBuilder.Entity<Customer>().Property(c => c.NationalId).IsEncrypted(Cipher);
+        modelBuilder.Entity<Customer>().Property(c => c.Notes).IsEncrypted(Cipher);
         // Name is deliberately left alone, to prove only the marked columns change
     }
+}
+
+/// <summary>
+/// EF Core builds the model once per context type and caches it, and the converter, with its
+/// cipher, is part of that model. Left alone, every CustomerContext in the test run would
+/// silently use the cipher of the first one ever created, so a test could never observe a key
+/// change. Keying the cache on the cipher gives each context the model for the cipher it was
+/// actually given.
+/// </summary>
+public sealed class PerCipherModelCacheKeyFactory : IModelCacheKeyFactory
+{
+    public object Create(DbContext context, bool designTime) =>
+        (context.GetType(), ((CustomerContext)context).Cipher, designTime);
 }
 
 /// <summary>
@@ -46,7 +60,10 @@ public class EntityFrameworkTests : IDisposable
     {
         _connection = new SqliteConnection("DataSource=:memory:");
         _connection.Open();
-        _options = new DbContextOptionsBuilder<CustomerContext>().UseSqlite(_connection).Options;
+        _options = new DbContextOptionsBuilder<CustomerContext>()
+            .UseSqlite(_connection)
+            .ReplaceService<IModelCacheKeyFactory, PerCipherModelCacheKeyFactory>()
+            .Options;
 
         using var db = new CustomerContext(_options, new FieldCipher(_ring));
         db.Database.EnsureCreated();
@@ -54,6 +71,14 @@ public class EntityFrameworkTests : IDisposable
 
     private CustomerContext NewContext(KeyRing? ring = null) =>
         new(_options, new FieldCipher(ring ?? _ring));
+
+    private string ReadRawNationalId(string name)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = "SELECT NationalId FROM Customers WHERE Name = $name";
+        command.Parameters.AddWithValue("$name", name);
+        return (string)command.ExecuteScalar()!;
+    }
 
     [Fact]
     public void The_value_is_readable_through_the_context()
@@ -120,9 +145,29 @@ public class EntityFrameworkTests : IDisposable
             db.SaveChanges();
         }
 
+        // The row really was written under the old key
+        var before = ReadRawNationalId("Ada");
+        Assert.Equal("12345678901", new FieldCipher(new KeyRing(oldKey)).Decrypt(before));
+
+        // After rotating, the old row is read through the retired key, and new rows are
+        // written under the new one
         using (var db = NewContext(new KeyRing(newKey, oldKey)))
         {
-            Assert.Equal("12345678901", db.Customers.Single().NationalId);
+            Assert.Equal("12345678901", db.Customers.Single(c => c.Name == "Ada").NationalId);
+
+            db.Customers.Add(new Customer { Name = "Grace", NationalId = "10987654321" });
+            db.SaveChanges();
+        }
+
+        var after = ReadRawNationalId("Grace");
+        Assert.Equal("10987654321", new FieldCipher(new KeyRing(newKey)).Decrypt(after));
+        Assert.Throws<UnknownKeyException>(() => new FieldCipher(new KeyRing(oldKey)).Decrypt(after));
+
+        // And the retired key is what made the old row readable: without it, the read fails
+        using (var db = NewContext(new KeyRing(newKey)))
+        {
+            var ex = Assert.Throws<UnknownKeyException>(() => db.Customers.Single(c => c.Name == "Ada"));
+            Assert.Equal("2024", ex.KeyId);
         }
     }
 

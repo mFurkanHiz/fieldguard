@@ -5,8 +5,21 @@
     <Description>Entity Framework Core integration for FieldGuard. Mark a property with IsEncrypted() and it is stored encrypted, without changing your entities or your queries.</Description>
   </PropertyGroup>
 
-  <ItemGroup>
+  <!--
+    net8.0 keeps the EF Core 8.0.8 floor so existing EF Core 8 apps are not forced to upgrade.
+    EF Core 8.0.8 brings in Microsoft.Extensions.Caching.Memory 8.0.0, which is affected by
+    CVE-2024-43483; the patched 8.0.1 is referenced directly so the package does not pull in
+    the vulnerable version.
+    net10.0 uses the lowest EF Core 10 release for the same reason: any EF Core 10 app can take
+    the package without changing its EF Core version. The tests run against a newer 10.0.x.
+  -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
     <PackageReference Include="Microsoft.EntityFrameworkCore" Version="8.0.8" />
+    <PackageReference Include="Microsoft.Extensions.Caching.Memory" Version="8.0.1" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.0" />
   </ItemGroup>
 
   <ItemGroup>
