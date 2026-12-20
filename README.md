@@ -1,9 +1,12 @@
 # FieldGuard
 
-![CI](https://github.com/mFurkanHiz/fieldguard/actions/workflows/ci.yml/badge.svg)
+[![CI](https://github.com/mFurkanHiz/fieldguard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mFurkanHiz/fieldguard/actions/workflows/ci.yml)
+[![FieldGuard on NuGet](https://img.shields.io/nuget/v/FieldGuard?label=FieldGuard)](https://www.nuget.org/packages/FieldGuard)
+[![FieldGuard.EntityFrameworkCore on NuGet](https://img.shields.io/nuget/v/FieldGuard.EntityFrameworkCore?label=FieldGuard.EntityFrameworkCore)](https://www.nuget.org/packages/FieldGuard.EntityFrameworkCore)
+[![License: MIT](https://img.shields.io/github/license/mFurkanHiz/fieldguard)](https://github.com/mFurkanHiz/fieldguard/blob/main/LICENSE)
 
-Encrypt individual database columns in .NET, with key rotation that does not mean rewriting
-your table.
+Field-level encryption for .NET: encrypt individual values or database columns with
+AES-256-GCM, and rotate keys without rewriting the table.
 
 ```csharp
 modelBuilder.Entity<Customer>()
@@ -11,70 +14,93 @@ modelBuilder.Entity<Customer>()
     .IsEncrypted(cipher);
 ```
 
-That is the whole integration. Your entity still has a `string NationalId`, your code still
-reads and writes it as text, and the column holds ciphertext.
+The entity keeps a plain `string NationalId`, application code reads and writes it as text,
+and the column holds ciphertext.
 
-## Why I wrote it
+## When to use it
 
-I had to store national id numbers and phone numbers in a project, and "just encrypt the
-column" turned out to be less simple than it sounds. The three questions that took the time:
+Use FieldGuard when a few columns hold sensitive values (national id numbers, phone numbers,
+notes, tokens) and they should not be readable by anyone who can read the database, a backup
+or a log of SQL traffic. Encrypting a column sounds simple, but a real deployment also has to
+answer three questions:
 
-**What happens when the key changes?** Every guide shows you `Encrypt(text, key)`. None of
-them say what to do a year later when that key has to be replaced and the table already has a
-million rows written with the old one.
+- **What happens when the key has to change?** The table already holds values written with
+  the old key.
+- **How is a modified value detected?** With an unauthenticated mode such as AES-CBC, edited
+  bytes decrypt to different text without any error.
+- **How does the format change later?** Values written today must stay readable by future
+  versions.
 
-**How do you know the value was not edited?** With AES-CBC, if someone changes bytes in the
-column, decryption happily returns different text. You get corrupted data and no error.
+FieldGuard is a small library that answers those questions on top of .NET's own `AesGcm`.
 
-**What happens in two years?** If the algorithm ever needs to change, every existing value has
-to still be readable, which means the format has to say which version wrote it.
+### Features
 
-FieldGuard is those three answers wrapped around .NET's own AES-GCM. It is deliberately small.
-
-## What it is not
-
-**It is not a new cipher.** Everything cryptographic here is `System.Security.Cryptography.AesGcm`
-from the .NET runtime. This library decides the format, manages the keys and picks safe
-defaults. If you were hoping for a home-made algorithm, you should be glad you will not find
-one.
-
-**It is not a key manager.** Keys come from wherever you keep secrets, and getting them to the
-application is your job. In production that should be Azure Key Vault, AWS KMS, or something
-like them, not appsettings.json.
-
-**It is not searchable encryption.** See the limitations at the bottom.
+- **AES-256-GCM** from `System.Security.Cryptography`: encryption and integrity checking in one
+  step. No custom cryptography.
+- **Key rotation through a key ring:** new values use the active key, values written with older
+  keys keep decrypting.
+- **Tamper detection:** a modified value throws `TamperedPayloadException` instead of returning
+  wrong data.
+- **Versioned payload format,** so a later release can change the algorithm and still read
+  existing data.
+- **Clear errors** for missing keys, truncated values and text that was never encrypted.
+- **EF Core integration** with one call per property: `IsEncrypted(cipher)`.
+- **No dependencies** in the core package.
 
 ## Install
 
 ```
 dotnet add package FieldGuard
-dotnet add package FieldGuard.EntityFrameworkCore   # only if you use EF Core
+dotnet add package FieldGuard.EntityFrameworkCore
 ```
 
-The core package has no dependencies at all. EF Core is a separate package so that people who
-just want to encrypt a value are not forced to reference it.
+| Package | Use it for |
+|---|---|
+| `FieldGuard` | Encrypting and decrypting values in any .NET code. No dependencies. |
+| `FieldGuard.EntityFrameworkCore` | Marking EF Core properties as encrypted. Brings in `FieldGuard`. |
 
-## Using it without EF Core
+Install only `FieldGuard` if you do not use EF Core.
 
-```csharp
-var key = EncryptionKey.FromBase64("2026-01", config["Encryption:Key"]);
-var cipher = new FieldCipher(new KeyRing(key));
+## Quick start
 
-var stored = cipher.Encrypt("12345678901");
-var back   = cipher.Decrypt(stored);       // "12345678901"
-```
-
-To create your first key:
+**1. Create a key.** A key is 32 random bytes. Generate one once and store it as Base64 in your
+secret store:
 
 ```csharp
+using System.Security.Cryptography;
+
 Console.WriteLine(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
 ```
 
-## Using it with EF Core
-
-Give the context a cipher and mark the properties:
+**2. Encrypt and decrypt.**
 
 ```csharp
+using FieldGuard;
+
+var key = EncryptionKey.FromBase64("2026-01", base64KeyFromYourSecretStore);
+var cipher = new FieldCipher(new KeyRing(key));
+
+string? stored = cipher.Encrypt("12345678901");   // Base64 payload, different on every call
+string? value  = cipher.Decrypt(stored);          // "12345678901"
+```
+
+The first argument of `FromBase64` is the key id. It is written into every payload, so choose
+something that identifies the key, such as the date it was created.
+
+## Using it with EF Core
+
+Register one cipher for the application and give it to the `DbContext`:
+
+```csharp
+using FieldGuard;
+using FieldGuard.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
+
+// Program.cs
+var key = EncryptionKey.FromBase64("2026-01", builder.Configuration["Encryption:Key"]!);
+builder.Services.AddSingleton<IFieldCipher>(new FieldCipher(new KeyRing(key)));
+builder.Services.AddDbContext<CustomerContext>(options => options.UseSqlServer(connectionString));
+
 public class CustomerContext : DbContext
 {
     private readonly IFieldCipher _cipher;
@@ -82,63 +108,140 @@ public class CustomerContext : DbContext
     public CustomerContext(DbContextOptions<CustomerContext> options, IFieldCipher cipher)
         : base(options) => _cipher = cipher;
 
+    public DbSet<Customer> Customers => Set<Customer>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<Customer>().Property(c => c.NationalId).IsEncrypted(_cipher);
-        modelBuilder.Entity<Customer>().Property(c => c.Notes).IsEncrypted(_cipher);
+        modelBuilder.Entity<Customer>().Property(c => c.Notes).IsEncrypted(_cipher);  // string? works too
     }
 }
 ```
 
-Nullable properties work too. A null stays null in the database rather than becoming an
-encrypted empty string.
+Things to know:
 
-Make the column wide enough. The payload is longer than the plain value, so a `nvarchar(20)`
-column that used to hold an id number will not fit its ciphertext.
+- **Only `string` and `string?` properties** can be marked. Any other type throws
+  `NotSupportedException` when the model is built.
+- **`null` stays `null`** in the database, and an empty string stays empty. Neither is encrypted.
+- **Make the column wide enough.** The stored value is the Base64 form of
+  `30 bytes + key id + plaintext (UTF-8)`. An 11-digit id with the key id `2026-01` becomes 64
+  characters, so a `nvarchar(20)` column will not fit it.
+- **One cipher per application.** EF Core builds the model once per `DbContext` type and caches
+  it, so the cipher used the first time is the one used for the rest of the process. Register
+  it as a singleton, and restart the application after changing the key ring. Different keys
+  per tenant through the same context type are not supported.
 
 ## Key rotation
 
-This is the part that usually gets left out.
-
-Every payload carries the id of the key that wrote it. A key ring has one active key for
-writing and any number of older keys kept for reading:
+Every payload carries the id of the key that wrote it. A key ring has one **active** key for
+writing and any number of **retired** keys kept for reading:
 
 ```csharp
 var ring = new KeyRing(
-    activeKey:   EncryptionKey.FromBase64("2026-01", newKey),   // new values use this
-    retiredKeys: EncryptionKey.FromBase64("2024-06", oldKey));  // old values still readable
+    activeKey:   EncryptionKey.FromBase64("2027-01", newKey),   // new values use this
+    retiredKeys: EncryptionKey.FromBase64("2026-01", oldKey));  // old values stay readable
 ```
 
-So rotating a key is: generate a new one, make it active, keep the old one on the ring. No
-downtime and no migration script. Rows re-encrypt themselves onto the new key whenever
-something saves them, and you can force the rest with a background job that reads and writes
-each row.
+To rotate:
 
-Only drop the old key once nothing is using it any more. If you drop it too early you get an
-`UnknownKeyException` that names the missing key, rather than a decryption failure that tells
-you nothing.
+1. Generate a new key and make it the active key.
+2. Keep the old key on the ring as a retired key, then deploy (restart) the application.
+3. Values move to the new key whenever they are written again. To move the rest, run a job that
+   re-writes them (see below).
+4. Remove the old key only when no value uses it any more.
 
-## The payload format
+No downtime and no schema change is needed. If a key is removed too early, reading a value
+written with it throws `UnknownKeyException`, and its `KeyId` property names the missing key.
+
+**Re-encrypting existing rows with EF Core.** EF Core only writes properties that changed, so
+loading and saving an entity does not re-encrypt it. Mark the property as modified to force it:
+
+```csharp
+foreach (var customer in db.Customers)
+{
+    db.Entry(customer).Property(c => c.NationalId).IsModified = true;
+}
+db.SaveChanges();
+```
+
+For a large table, do this in batches. Without EF Core, the same step is
+`cipher.Encrypt(cipher.Decrypt(stored))`.
+
+## Errors
+
+All exceptions thrown on purpose derive from `FieldGuardException`.
+
+| Exception | When |
+|---|---|
+| `TamperedPayloadException` | The value was modified after it was written, or it was encrypted with different key material under the same key id. |
+| `UnknownKeyException` | The value names a key id that is not on the ring. `KeyId` says which one. |
+| `InvalidPayloadException` | The value is not Base64, is truncated, or has an unsupported format version, so it was not written by this version of FieldGuard. |
+
+Invalid keys (not 32 bytes, missing id, invalid Base64, duplicate ids on a ring) throw
+`ArgumentException` when the key or ring is created.
+
+## Encrypting bytes and other types
+
+`IFieldCipher` also works on raw bytes:
+
+```csharp
+byte[] payload = cipher.EncryptBytes(data);
+byte[] original = cipher.DecryptBytes(payload);
+```
+
+Numbers and dates have to be converted to a string (or to bytes) first. This loses the
+database column type, see the limitations below.
+
+## How it works
+
+### Payload format
 
 ```
 version (1) | key id length (1) | key id (n) | nonce (12) | tag (16) | ciphertext
 ```
 
-Base64 encoded for storage in a text column.
+`Encrypt` returns this as Base64 for a text column; `EncryptBytes` returns the raw bytes.
 
-A few decisions worth explaining:
+### Design decisions
 
-**AES-256-GCM, not CBC.** GCM authenticates as well as encrypts. The 16-byte tag is what makes
-tampering fail loudly. There is a test for exactly this: flip one bit in a stored value and
-reading it throws `TamperedPayloadException` instead of returning nonsense.
+- **AES-256-GCM, not CBC.** GCM authenticates as well as encrypts. The 16-byte tag is what makes
+  a modified value fail loudly instead of decrypting to something else.
+- **A random nonce for every value.** Encrypting the same text twice gives two different
+  payloads, so nobody can tell which rows share a value by looking at the table. Reusing a
+  nonce with the same key is what breaks GCM, so it is never derived from the data.
+- **A version byte.** Version 1 is the only format today. The byte lets a future version change
+  the algorithm and still read everything version 1 wrote.
 
-**A random nonce every time.** Encrypting the same value twice gives two different payloads.
-That costs you the ability to search, and buys the guarantee that nobody can tell which rows
-share a value just by looking at the table. Reusing a nonce is the one mistake that genuinely
-breaks GCM, so it is never derived from the data.
+### What it is not
 
-**A version byte.** It does nothing today. It exists so that FieldGuard 2 can change the
-algorithm and still read everything version 1 wrote.
+- **Not a new cipher.** All cryptography is `System.Security.Cryptography.AesGcm` from the .NET
+  runtime. FieldGuard defines the format, manages the key ring and picks the defaults.
+- **Not a key manager.** Loading keys is up to the application. In production they should come
+  from a secret store such as Azure Key Vault or AWS KMS, not from `appsettings.json`.
+
+## Known limitations
+
+- **Encrypted columns cannot be queried in SQL.** `WHERE NationalId = ...`, `LIKE` and indexes
+  do not work, because every payload is different. Such a query does not fail, it just finds
+  nothing. To look values up, add a separate "blind index" column holding an HMAC of the
+  normalised value and search on that. FieldGuard does not provide this.
+- **No deterministic mode, on purpose.** It would make the column searchable, but it would also
+  show which rows share a value, which for a column like a national id is most of what
+  encryption is meant to hide.
+- **No sorting or range filters** on encrypted columns in SQL.
+- **Strings only in EF Core.** Other types need a conversion to text, which loses the column
+  type.
+- **Keys are not wiped from memory.** Key material is held in a managed byte array. If your
+  threat model includes reading process memory, this library is not enough on its own.
+
+## Requirements
+
+- .NET 8 or later (the packages target `net8.0`).
+- A platform where `System.Security.Cryptography.AesGcm` is supported. It is not available in
+  browser WebAssembly.
+- `FieldGuard.EntityFrameworkCore` depends on `Microsoft.EntityFrameworkCore` 8.0.8 or later and
+  is tested with EF Core 8 on SQLite. It uses a standard value converter, so it is not tied to a
+  specific database provider.
 
 ## Tests
 
@@ -146,35 +249,18 @@ algorithm and still read everything version 1 wrote.
 dotnet test
 ```
 
-36 tests. The ones that matter are not the round trips, they are the failures: a modified
-ciphertext, a modified nonce, a truncated payload, a key that is not on the ring, text that
-was never encrypted, and a value written before a rotation being read after it.
+The test suite focuses on failure cases as much as round trips: a modified ciphertext, a
+modified nonce, a truncated payload, a key that is not on the ring, text that was never
+encrypted, and a value written before a rotation being read after it. The EF Core tests run
+against a real SQLite database rather than the in-memory provider, so they check what is
+actually stored in the column.
 
-The EF Core tests run against a real SQLite database rather than the in-memory provider,
-because the actual question is what ends up in the column, and the in-memory provider never
-stores anything.
+## Links
 
-## Known limitations
-
-**You cannot query an encrypted column.** No `WHERE NationalId = ...`, no `LIKE`, no index that
-means anything. Every payload is different, so the comparison can never match. If you need to
-look values up, keep a separate blind index column holding an HMAC of the normalised value and
-search on that instead. FieldGuard does not do this for you.
-
-**Deterministic mode is not supported, on purpose.** It would make the column searchable, and
-it would also let anyone reading the table see which rows share a value. For a column like a
-national id that is most of what you were trying to hide.
-
-**Strings only.** Numbers and dates would have to be converted to text first, which loses the
-column type. Use `IFieldCipher` directly on the bytes if you need that.
-
-**Sorting and ranges are gone too.** An encrypted date column cannot be ordered or filtered by
-range in SQL.
-
-**Nothing wipes keys from memory.** Key material sits in a managed byte array like any other,
-and .NET can move it around. If your threat model includes someone reading process memory, this
-library is not enough on its own.
+- [Source code](https://github.com/mFurkanHiz/fieldguard)
+- [Changelog](https://github.com/mFurkanHiz/fieldguard/blob/main/CHANGELOG.md)
+- [Issues](https://github.com/mFurkanHiz/fieldguard/issues): bug reports and questions are welcome.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/mFurkanHiz/fieldguard/blob/main/LICENSE).
