@@ -6,7 +6,8 @@ namespace FieldGuard;
 /// New values are always encrypted with the active key. Old values keep working because every
 /// payload carries the id of the key it was written with, and decryption looks that id up here.
 /// Rotating a key therefore means adding a new one and making it active, not rewriting the
-/// database. Old rows re-encrypt themselves the next time something saves them.
+/// database. A value moves to the new key only when it is encrypted again; existing values
+/// are not rewritten automatically.
 /// </para>
 /// </summary>
 public sealed class KeyRing
